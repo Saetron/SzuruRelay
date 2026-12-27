@@ -1,12 +1,15 @@
 import logging
 from typing import Any, Dict, Optional, Tuple
-from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from urllib.parse import quote
+
 import httpx
+from fastapi import APIRouter, Request
+
 from config import config
-from services.auth import get_auth_headers
 from models.converters import convert_user_format
+from services.auth import get_auth_headers
 from services.http_client import get_http_client
+from services.json_utils import FastJSONResponse, parse_response_json
 from utils import strip_json_suffix
 
 logger = logging.getLogger(__name__)
@@ -19,13 +22,14 @@ async def _fetch_szuru_user(
     headers: dict,
 ) -> Tuple[Optional[Dict[str, Any]], int]:
     """Fetch a user from Szurubooru by direct endpoint with fallback to user search"""
+    encoded_user = quote(target_user, safe="")
     response = await client.get(
-        f"{config.SZURUBOORU_API_URL}/user/{target_user}",
+        f"{config.SZURUBOORU_API_URL}/user/{encoded_user}",
         headers=headers,
         timeout=10.0,
     )
     if response.status_code == 200:
-        return response.json(), 200
+        return parse_response_json(response), 200
 
     fallback_resp = await client.get(
         f"{config.SZURUBOORU_API_URL}/users",
@@ -34,7 +38,7 @@ async def _fetch_szuru_user(
         timeout=10.0,
     )
     if fallback_resp.status_code == 200:
-        results = fallback_resp.json().get("results", [])
+        results = parse_response_json(fallback_resp).get("results", [])
         if results:
             return results[0], 200
 
@@ -55,15 +59,15 @@ async def get_user(user_identifier: str, request: Request):
             profile = convert_user_format(user_obj)
             if clean_id.isdigit():
                 profile["id"] = int(clean_id)
-            return JSONResponse(profile, status_code=200)
+            return FastJSONResponse(profile, status_code=200)
 
         if status_code in (401, 403):
-            return JSONResponse({"message": "Access denied"}, status_code=status_code)
+            return FastJSONResponse({"message": "Access denied"}, status_code=status_code)
 
-        return JSONResponse({"message": "Profile not found"}, status_code=404)
+        return FastJSONResponse({"message": "Profile not found"}, status_code=404)
     except httpx.RequestError as e:
         logger.error(f"Error fetching user {clean_id}: {e}")
-        return JSONResponse(convert_user_format({}), status_code=200)
+        return FastJSONResponse(convert_user_format({}), status_code=200)
 
 
 @users_router.get("/users.json")
@@ -87,16 +91,16 @@ async def search_users(request: Request):
             timeout=10.0,
         )
         if response.status_code == 200:
-            data = response.json()
+            data = parse_response_json(response)
             users_list = [
                 convert_user_format(item) for item in data.get("results", [])
             ]
-            return JSONResponse(users_list, status_code=200)
+            return FastJSONResponse(users_list, status_code=200)
         else:
-            return JSONResponse([], status_code=response.status_code)
+            return FastJSONResponse([], status_code=response.status_code)
     except httpx.RequestError as e:
         logger.error(f"Error searching users: {e}")
-        return JSONResponse([], status_code=200)
+        return FastJSONResponse([], status_code=200)
 
 
 @users_router.get("/profile")
@@ -104,22 +108,21 @@ async def search_users(request: Request):
 async def get_profile(request: Request):
     headers, login, _ = await get_auth_headers(request)
     if not login:
-        return JSONResponse(convert_user_format({}), status_code=200)
+        return FastJSONResponse(convert_user_format({}), status_code=200)
 
     client = get_http_client()
     try:
         user_obj, status_code = await _fetch_szuru_user(client, login, headers)
         if user_obj is not None:
-            return JSONResponse(convert_user_format(user_obj), status_code=200)
+            return FastJSONResponse(convert_user_format(user_obj), status_code=200)
 
         if status_code in (401, 403):
-            return JSONResponse(
+            return FastJSONResponse(
                 {"message": "Invalid username or password", "success": False},
                 status_code=status_code,
             )
 
-        return JSONResponse(convert_user_format({}), status_code=200)
+        return FastJSONResponse(convert_user_format({}), status_code=200)
     except httpx.RequestError as e:
         logger.error(f"Error fetching profile: {e}")
-        return JSONResponse(convert_user_format({}), status_code=200)
-
+        return FastJSONResponse(convert_user_format({}), status_code=200)

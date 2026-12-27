@@ -1,17 +1,26 @@
 import logging
-from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+
 import httpx
+from fastapi import APIRouter, Request
+
 from config import config
-from services.auth import get_auth_headers
 from models.converters import convert_post_format
-from utils import parse_query, strip_json_suffix
-from services.timing import Timer, RequestTimer
+from services.auth import get_auth_headers
+from services.cache import api_cache
 from services.http_client import get_http_client
+from services.json_utils import FastJSONResponse, parse_response_json
+from services.timing import RequestTimer, Timer
 from services.url_helper import get_current_domain
+from utils import parse_query, strip_json_suffix
 
 logger = logging.getLogger(__name__)
 posts_router = APIRouter()
+
+_POST_FIELDS = (
+    "id,creationTime,lastEditTime,canvasWidth,canvasHeight,fileSize,"
+    "checksumMD5,safety,score,source,contentUrl,thumbnailUrl,tags,"
+    "user,ownFavorite,favoritedBy"
+)
 
 
 @posts_router.get("/posts")
@@ -32,12 +41,25 @@ async def search_posts(request: Request):
         except (ValueError, TypeError):
             limit = 40
 
-        # Parse page
-        raw_page = request.query_params.get("page", "1")
-        try:
-            page = max(1, int(raw_page))
-        except (ValueError, TypeError):
-            page = 1
+        # Parse page (supports Danbooru cursor pagination: b<id> / a<id>)
+        raw_page = request.query_params.get("page", "1").strip()
+        offset = 0
+        if raw_page and raw_page[0] in ("b", "B") and raw_page[1:].isdigit():
+            cursor_id = int(raw_page[1:])
+            if cursor_id <= 1:
+                return FastJSONResponse([], status_code=200)
+            cursor_token = f"id:..{cursor_id - 1}"
+            query = f"{query} {cursor_token}".strip()
+        elif raw_page and raw_page[0] in ("a", "A") and raw_page[1:].isdigit():
+            cursor_id = int(raw_page[1:])
+            cursor_token = f"id:{cursor_id + 1}.."
+            query = f"{query} {cursor_token}".strip()
+        else:
+            try:
+                page = max(1, int(raw_page))
+            except (ValueError, TypeError):
+                page = 1
+            offset = (page - 1) * limit
 
     timer.checkpoint("Query parameters parsed")
 
@@ -46,12 +68,12 @@ async def search_posts(request: Request):
 
     timer.checkpoint("Authentication processed")
 
-    offset = (page - 1) * limit
     api_url = f"{config.SZURUBOORU_API_URL}/posts"
     params = {
         "offset": offset,
         "limit": limit,
         "query": query,
+        "fields": _POST_FIELDS,
     }
 
     timer.checkpoint("API request prepared")
@@ -62,19 +84,19 @@ async def search_posts(request: Request):
             response = await client.get(api_url, params=params, headers=headers, timeout=30.0)
         except httpx.TimeoutException:
             logger.error(f"API request timeout for query: {raw_query}")
-            return JSONResponse({"message": "API request timeout"}, status_code=504)
+            return FastJSONResponse({"message": "API request timeout"}, status_code=504)
         except httpx.RequestError as e:
             logger.error(f"API request failed: {e}")
-            return JSONResponse({"message": "API request failed"}, status_code=500)
+            return FastJSONResponse({"message": "API request failed"}, status_code=500)
 
     timer.checkpoint("Szurubooru API response received")
 
     if response.status_code == 200:
         with Timer("Parse JSON response"):
             try:
-                szuru_posts = response.json()
+                szuru_posts = parse_response_json(response)
             except ValueError:
-                return JSONResponse([], status_code=200)
+                return FastJSONResponse([], status_code=200)
 
         timer.checkpoint("JSON parsed")
 
@@ -91,11 +113,11 @@ async def search_posts(request: Request):
         timer.checkpoint("All posts converted")
         timer.summary()
 
-        return JSONResponse(danbooru_posts, status_code=200)
+        return FastJSONResponse(danbooru_posts, status_code=200)
     else:
         timer.checkpoint(f"API error: {response.status_code}")
         timer.summary()
-        return JSONResponse({"message": "Failed to fetch posts"}, status_code=response.status_code)
+        return FastJSONResponse({"message": "Failed to fetch posts"}, status_code=response.status_code)
 
 
 @posts_router.get("/posts/{post_id}.json")
@@ -105,7 +127,7 @@ async def get_post(post_id: str, request: Request):
     try:
         pid = int(clean_id)
     except ValueError:
-        return JSONResponse({"message": "Invalid post ID"}, status_code=400)
+        return FastJSONResponse({"message": "Invalid post ID"}, status_code=400)
 
     timer = RequestTimer(f"post-{pid}")
     timer.checkpoint("Single post request started")
@@ -120,18 +142,19 @@ async def get_post(post_id: str, request: Request):
         try:
             response = await client.get(
                 f"{config.SZURUBOORU_API_URL}/post/{pid}",
+                params={"fields": _POST_FIELDS},
                 headers=headers,
                 timeout=20.0,
             )
         except httpx.RequestError as e:
             logger.error(f"Failed to fetch post {pid}: {e}")
-            return JSONResponse({"message": "API request failed"}, status_code=500)
+            return FastJSONResponse({"message": "API request failed"}, status_code=500)
 
     timer.checkpoint("API response received")
 
     if response.status_code == 200:
         with Timer("Parse JSON and convert format"):
-            szuru_post = response.json()
+            szuru_post = parse_response_json(response)
             base_domain = get_current_domain(request)
             danbooru_post = convert_post_format(
                 szuru_post, login=login, request=request, base_domain=base_domain
@@ -140,11 +163,11 @@ async def get_post(post_id: str, request: Request):
         timer.checkpoint("Post converted")
         timer.summary()
 
-        return JSONResponse(danbooru_post, status_code=200)
+        return FastJSONResponse(danbooru_post, status_code=200)
     else:
         timer.checkpoint(f"API error: {response.status_code}")
         timer.summary()
-        return JSONResponse({"message": "Post not found"}, status_code=response.status_code)
+        return FastJSONResponse({"message": "Post not found"}, status_code=response.status_code)
 
 
 @posts_router.get("/counts/posts.json")
@@ -152,22 +175,28 @@ async def get_post(post_id: str, request: Request):
 async def get_post_count(request: Request):
     raw_query = request.query_params.get("tags", "")
     query = parse_query(raw_query)
-    headers, _, _ = await get_auth_headers(request)
+    headers, login, _ = await get_auth_headers(request)
+
+    cache_key = ("count", query, login or "")
+    cached = api_cache.get(cache_key)
+    if cached is not None:
+        return FastJSONResponse(cached, status_code=200)
 
     client = get_http_client()
     try:
         response = await client.get(
             f"{config.SZURUBOORU_API_URL}/posts",
-            params={"offset": 0, "limit": 1, "query": query},
+            params={"offset": 0, "limit": 1, "query": query, "fields": "id"},
             headers=headers,
             timeout=10.0,
         )
         if response.status_code == 200:
-            data = response.json()
+            data = parse_response_json(response)
             total = data.get("total", 0)
-            return JSONResponse({"counts": {"posts": total}}, status_code=200)
+            payload = {"counts": {"posts": total}}
+            api_cache.set(cache_key, payload)
+            return FastJSONResponse(payload, status_code=200)
     except httpx.RequestError as e:
         logger.warning(f"Failed to fetch post count: {e}")
 
-    return JSONResponse({"counts": {"posts": 0}}, status_code=200)
-
+    return FastJSONResponse({"counts": {"posts": 0}}, status_code=200)

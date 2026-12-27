@@ -1,7 +1,9 @@
 import base64
 import binascii
 from typing import Any, Mapping, Optional, Tuple
+
 from starlette.requests import Request
+
 from utils import encode_auth_headers
 
 _LOGIN_KEYS = ("login", "user", "username")

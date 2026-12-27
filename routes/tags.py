@@ -1,14 +1,19 @@
 import logging
-from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+
 import httpx
+from fastapi import APIRouter, Request
+
 from config import config
-from services.auth import get_auth_headers
 from models.converters import category_map
+from services.auth import get_auth_headers
+from services.cache import api_cache
 from services.http_client import get_http_client
+from services.json_utils import FastJSONResponse, parse_response_json
 
 logger = logging.getLogger(__name__)
 tags_router = APIRouter()
+
+_TAG_FIELDS = "names,category,usages"
 
 
 def _get_tag_category_num(cat_raw) -> int:
@@ -23,7 +28,7 @@ def _get_tag_category_num(cat_raw) -> int:
 @tags_router.get("/autocomplete.json")
 @tags_router.get("/autocomplete")
 async def autocomplete_tags(request: Request):
-    headers, _, _ = await get_auth_headers(request)
+    headers, login, _ = await get_auth_headers(request)
 
     query = (
         request.query_params.get("search[query]")
@@ -46,16 +51,25 @@ async def autocomplete_tags(request: Request):
     except (ValueError, TypeError):
         limit = 10
 
+    cache_key = ("autocomplete", search_pattern, limit, login or "")
+    cached = api_cache.get(cache_key)
+    if cached is not None:
+        return FastJSONResponse(cached, status_code=200)
+
     client = get_http_client()
     try:
         response = await client.get(
             f"{config.SZURUBOORU_API_URL}/tags",
-            params={"query": f"{search_pattern} sort:usages", "limit": limit},
+            params={
+                "query": f"{search_pattern} sort:usages",
+                "limit": limit,
+                "fields": _TAG_FIELDS,
+            },
             headers=headers,
             timeout=10.0,
         )
         if response.status_code == 200:
-            data = response.json()
+            data = parse_response_json(response)
             results = data.get("results", [])
             auto_complete_tags = []
             for tag in results:
@@ -73,21 +87,22 @@ async def autocomplete_tags(request: Request):
                         "post_count": tag.get("usages", 0),
                     }
                 )
-            return JSONResponse(auto_complete_tags, status_code=200)
+            api_cache.set(cache_key, auto_complete_tags)
+            return FastJSONResponse(auto_complete_tags, status_code=200)
         else:
-            return JSONResponse(
+            return FastJSONResponse(
                 {"message": "Failed to fetch tags"},
                 status_code=response.status_code,
             )
     except httpx.RequestError as e:
         logger.error(f"Error autocompleting tags: {e}")
-        return JSONResponse([], status_code=200)
+        return FastJSONResponse([], status_code=200)
 
 
 @tags_router.get("/tags.json")
 @tags_router.get("/tags")
 async def search_tags(request: Request):
-    headers, _, _ = await get_auth_headers(request)
+    headers, login, _ = await get_auth_headers(request)
 
     name_query = (
         request.query_params.get("search[name_matches]")
@@ -103,16 +118,25 @@ async def search_tags(request: Request):
 
     query_str = f"{name_query} sort:usages" if name_query else "sort:usages"
 
+    cache_key = ("tags", query_str, limit, login or "")
+    cached = api_cache.get(cache_key)
+    if cached is not None:
+        return FastJSONResponse(cached, status_code=200)
+
     client = get_http_client()
     try:
         response = await client.get(
             f"{config.SZURUBOORU_API_URL}/tags",
-            params={"query": query_str, "limit": limit},
+            params={
+                "query": query_str,
+                "limit": limit,
+                "fields": _TAG_FIELDS,
+            },
             headers=headers,
             timeout=10.0,
         )
         if response.status_code == 200:
-            data = response.json()
+            data = parse_response_json(response)
             results = data.get("results", [])
             tags_list = []
             for i, tag in enumerate(results):
@@ -130,9 +154,10 @@ async def search_tags(request: Request):
                         "updated_at": "2020-01-01T00:00:00Z",
                     }
                 )
-            return JSONResponse(tags_list, status_code=200)
+            api_cache.set(cache_key, tags_list)
+            return FastJSONResponse(tags_list, status_code=200)
         else:
-            return JSONResponse([], status_code=response.status_code)
+            return FastJSONResponse([], status_code=response.status_code)
     except httpx.RequestError as e:
         logger.error(f"Error fetching tags: {e}")
-        return JSONResponse([], status_code=200)
+        return FastJSONResponse([], status_code=200)

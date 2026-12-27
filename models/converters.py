@@ -1,6 +1,7 @@
 from typing import Any, Dict, Optional
-from utils import convert_back_rating
+
 from services.url_helper import build_resource_url
+from utils import convert_back_rating
 
 category_map = {
     "default": 0,
@@ -185,7 +186,7 @@ def convert_post_format(
         "tag_string_character": " ".join(character_tags),
         "tag_string_copyright": " ".join(copyright_tags),
         "tag_string_meta": " ".join(meta_tags),
-        "tag_count": len(raw_tags),
+        "tag_count": len(all_tags),
         "tag_count_artist": len(artist_tags),
         "tag_count_general": len(general_tags),
         "tag_count_character": len(character_tags),

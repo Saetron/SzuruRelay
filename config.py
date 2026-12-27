@@ -49,6 +49,12 @@ class Config:
         # 6. Debug mode
         self.DEBUG = self._get_bool("DEBUG", "debug", False)
 
+        # 7. TTL cache duration (seconds; 0 disables caching)
+        self.CACHE_TTL = max(0, self._get_int("CACHE_TTL", "cache_ttl", 30))
+
+        # 8. Optional admin token for /admin/timing/* (empty = open)
+        self.ADMIN_TOKEN = self._get_str("ADMIN_TOKEN", "admin_token", "").strip()
+
     def _get_str(self, env_key: str, ini_key: str, default: str) -> str:
         return os.environ.get(env_key, self._api.get(ini_key, default))
 

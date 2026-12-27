@@ -9,8 +9,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [2.1.2] - 2026-12-27
+
 ### Added
 - **Licensing Compliance & Attribution**: Added `NOTICE` and `LICENSE-APACHE` documenting derivative origins from Szuru-Dan under Apache-2.0 and clarifying EUPL-1.2 licensing for SzuruRelay modifications.
+- **Automated GitHub Releases**: Added a `Create GitHub Release` step to `.github/workflows/docker-build.yml` that publishes a GitHub Release (`vX.Y.Z`) from the matching `CHANGELOG.md` section (falling back to generated notes) after pushing each new version container image, and updated `AGENTS.md` to require changelog updates and GitHub Releases on new version container builds.
+- **Fast JSON & Selective GZip**: Added `services/json_utils.py` (`orjson`-backed `FastJSONResponse` with stdlib fallback) and `SelectiveGZipMiddleware` in `app.py` (compresses API JSON responses while bypassing binary media streams).
+- **In-Memory LRU TTL Cache**: Added `services/cache.py` (`TTLCache`) and `CACHE_TTL` config option (default `30s`) for `/counts/posts.json`, `/autocomplete.json`, and `/tags.json`.
+- **Cursor Pagination & Extended Query Translation**: Added Danbooru v2 cursor pagination (`page=b<id>` / `page=a<id>`) in `routes/posts.py` and expanded `utils.py:parse_query` with ascending sort aliases, numeric range metatags (`score:`, `favcount:`, `tagcount:`, `id:`), `filetype:`/`ext:` mappings, and stripping of no-op `status:any`/`all`/`active` tokens.
+- **Media Proxy `HEAD` & Conditional Caching**: Added `HEAD` support and `If-None-Match`/`If-Modified-Since` forwarding with `304 Not Modified` responses in `routes/proxy.py`.
+- **Favorites Delete Alias**: Added `DELETE /post_votes/{post_id}` and `DELETE /post_votes/{post_id}.json` aliases alongside `/favorites/{post_id}`.
+- **Optional Admin Auth & Backend Health Probe**: Added optional `ADMIN_TOKEN` authentication (`X-Admin-Token` or `Authorization: Bearer`) on `/admin/timing/*` and `?check_backend=true` upstream probing on `/health`.
+- **CI Workflow, Tooling & Multi-Arch Builds**: Added `.github/workflows/ci.yml` (`ruff` + `pytest` matrix for Python `3.11` & `3.15`), `pyproject.toml` (replacing `pytest.ini`), `requirements-dev.txt`, Dependabot grouping in `.github/dependabot.yml`, and `linux/amd64,linux/arm64` multi-arch builds in `docker-build.yml`.
+
+### Changed
+- **Release Workflow**: Simplified `.github/workflows/docker-build.yml` to read the version directly from `VERSION` without the `bump_type` auto-bumping input or committing version bumps back to `main`, aligned CI Python version to `3.15`, and installed `requirements-dev.txt`.
+- **Batched Favorites & `fields=` Projection**: Replaced N+1 per-post requests in `GET /favorites.json` with batched `GET /api/posts?query=id:...` queries (100 IDs/batch) and added Szurubooru `fields=` projection across posts, tags, and favorites routes.
+- **HTTP Client & Proxy Streaming**: Enabled HTTP/2 when `h2` is installed (`httpx[http2]`), increased connection pool limits (`max_connections=100`, `max_keepalive_connections=30`), raised proxy stream chunk size from 16 KB to 64 KB, and ensured single-close cleanup on mid-stream disconnect.
+- **Hardened Docker Container**: Updated `Dockerfile` to install runtime-only dependencies, drop `curl` in favor of a stdlib `urllib.request` healthcheck, run as non-root `appuser`, and honor `PORT` and `WORKERS` environment variables.
+- **Dependency Upgrades**:
+  - Upgraded `fastapi` to `>=0.168.0`.
+  - Upgraded `uvicorn[standard]` to `>=0.58.0`.
+  - Upgraded `httpx` to `httpx[http2]>=0.29.0`.
+  - Upgraded `python-multipart` to `>=0.0.37`.
+  - Added `orjson>=3.10.0`.
+  - Moved `pytest>=9.2.0` and `pytest-asyncio>=1.5.0` to `requirements-dev.txt` and added `ruff>=0.8.0`.
+- **GitHub Actions Workflows**: Upgraded `docker/setup-buildx-action` from `v3` to `v4` in `docker-build.yml`.
+
+### Fixed
+- **URL Path Encoding**: Properly URL-encoded `target_user` in `routes/users.py` and path segments in `routes/proxy.py` so special characters (`#`, spaces) do not break upstream requests.
+- **Accurate `tag_count`**: Fixed `convert_post_format` (`models/converters.py`) to compute `tag_count` from valid parsed tags (`len(all_tags)`) rather than raw upstream list length.
+- **Proxy `304` Handling**: Prevented upstream `304 Not Modified` responses from falling through to `404 File not found`.
 
 ---
 

@@ -3,6 +3,7 @@ import logging
 import time
 from functools import wraps
 from typing import Optional
+
 from config import config
 
 logging.basicConfig(level=logging.INFO)

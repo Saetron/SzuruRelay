@@ -1,4 +1,3 @@
-import pytest
 from models.converters import convert_post_format, convert_user_format, is_post_favorited_by
 
 
@@ -89,4 +88,26 @@ def test_convert_user_format():
 def test_is_post_favorited_by_own_favorite_and_strings():
     assert is_post_favorited_by({"ownFavorite": True}, "anyone") is True
     assert is_post_favorited_by({"favoritedBy": ["Alice", "Bob"]}, "bob") is True
+
+
+def test_convert_post_format_tag_count_skips_malformed_tags():
+    szuru_post = {
+        "id": 7,
+        "contentUrl": "data/7.png",
+        "thumbnailUrl": "thumbnails/7.jpg",
+        "tags": [
+            {"names": ["cat"], "category": "general"},
+            {"names": [], "category": "general"},
+            {"names": [""], "category": "artist"},
+            "",
+            None,
+            {"names": ["miku"], "category": "character"},
+        ],
+    }
+    dan_post = convert_post_format(szuru_post)
+    assert dan_post["tag_string"] == "cat miku"
+    assert dan_post["tag_count"] == 2
+    assert dan_post["tag_count_general"] == 1
+    assert dan_post["tag_count_character"] == 1
+    assert dan_post["tag_count_artist"] == 0
 

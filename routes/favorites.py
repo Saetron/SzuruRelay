@@ -1,19 +1,24 @@
 import asyncio
 import logging
-from typing import Any, Dict, Optional
-from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from typing import Any, Dict, List, Optional
+
 import httpx
+from fastapi import APIRouter, Request
+
 from config import config
-from services.auth import get_auth_headers
 from models.converters import is_post_favorited_by
+from services.auth import get_auth_headers
 from services.http_client import get_http_client
+from services.json_utils import FastJSONResponse, parse_response_json
 from utils import strip_json_suffix
 
 logger = logging.getLogger(__name__)
 favorites_router = APIRouter()
 
 _ID_SPLIT_TABLE = str.maketrans({",": " ", "+": " "})
+_BATCH_SIZE = 100
+_FAVORITE_CHECK_FIELDS = "id,creationTime,ownFavorite,favoritedBy"
+_FAVORITE_LIST_FIELDS = "id,creationTime"
 
 
 def _build_favorite_entry(pid: int, created_at: str) -> Dict[str, Any]:
@@ -73,7 +78,7 @@ async def _extract_post_id(request: Request) -> Optional[int]:
 async def create_favorite(request: Request):
     post_id = await _extract_post_id(request)
     if not post_id:
-        return JSONResponse({"message": "post_id is required"}, status_code=400)
+        return FastJSONResponse({"message": "post_id is required"}, status_code=400)
 
     headers, _, _ = await get_auth_headers(request)
     client = get_http_client()
@@ -85,7 +90,7 @@ async def create_favorite(request: Request):
             timeout=15.0,
         )
         if response.status_code in (200, 201):
-            return JSONResponse(
+            return FastJSONResponse(
                 {
                     "id": post_id,
                     "user_id": 1,
@@ -95,23 +100,25 @@ async def create_favorite(request: Request):
                 status_code=200,
             )
         else:
-            return JSONResponse(
+            return FastJSONResponse(
                 {"message": "Failed to create favorite"},
                 status_code=response.status_code,
             )
     except httpx.RequestError as e:
         logger.error(f"Error creating favorite for post {post_id}: {e}")
-        return JSONResponse({"message": "API request failed"}, status_code=500)
+        return FastJSONResponse({"message": "API request failed"}, status_code=500)
 
 
 @favorites_router.delete("/favorites/{post_id}.json")
 @favorites_router.delete("/favorites/{post_id}")
+@favorites_router.delete("/post_votes/{post_id}.json")
+@favorites_router.delete("/post_votes/{post_id}")
 async def delete_favorite(post_id: str, request: Request):
     clean_id = strip_json_suffix(post_id)
     try:
         pid = int(clean_id)
     except ValueError:
-        return JSONResponse({"message": "Invalid post ID"}, status_code=400)
+        return FastJSONResponse({"message": "Invalid post ID"}, status_code=400)
 
     headers, _, _ = await get_auth_headers(request)
     client = get_http_client()
@@ -123,36 +130,46 @@ async def delete_favorite(post_id: str, request: Request):
             timeout=15.0,
         )
         if response.status_code in (200, 204):
-            return JSONResponse({"message": "Favorite deleted"}, status_code=200)
+            return FastJSONResponse({"message": "Favorite deleted"}, status_code=200)
         else:
-            return JSONResponse(
+            return FastJSONResponse(
                 {"message": "Failed to delete favorite"},
                 status_code=response.status_code,
             )
     except httpx.RequestError as e:
         logger.error(f"Error deleting favorite for post {pid}: {e}")
-        return JSONResponse({"message": "API request failed"}, status_code=500)
+        return FastJSONResponse({"message": "API request failed"}, status_code=500)
 
 
-async def _check_post_favorite(
+async def _fetch_favorites_batch(
     client: httpx.AsyncClient,
-    pid: int,
+    chunk: List[int],
     headers: dict,
     login: Optional[str],
-) -> Optional[Dict[str, Any]]:
+) -> List[Dict[str, Any]]:
+    entries: List[Dict[str, Any]] = []
     try:
         res = await client.get(
-            f"{config.SZURUBOORU_API_URL}/post/{pid}",
+            f"{config.SZURUBOORU_API_URL}/posts",
+            params={
+                "query": f"id:{','.join(str(i) for i in chunk)}",
+                "limit": len(chunk),
+                "fields": _FAVORITE_CHECK_FIELDS,
+            },
             headers=headers,
-            timeout=5.0,
+            timeout=10.0,
         )
         if res.status_code == 200:
-            szuru_post = res.json()
-            if is_post_favorited_by(szuru_post, login):
-                return _build_favorite_entry(pid, szuru_post.get("creationTime", ""))
-    except httpx.RequestError:
-        pass
-    return None
+            data = parse_response_json(res)
+            for post in data.get("results", []):
+                pid = post.get("id")
+                if pid and is_post_favorited_by(post, login):
+                    entries.append(
+                        _build_favorite_entry(pid, post.get("creationTime", ""))
+                    )
+    except httpx.RequestError as e:
+        logger.warning(f"Failed to batch-check favorites: {e}")
+    return entries
 
 
 @favorites_router.get("/post_votes.json")
@@ -174,26 +191,35 @@ async def get_favorites(request: Request):
         if item.isdigit()
     ] if raw_post_ids else []
 
-    favorites = []
+    favorites: List[Dict[str, Any]] = []
     client = get_http_client()
 
-    # If specific post IDs were requested, check them concurrently
+    # Batch-check requested post IDs via /posts instead of N+1 /post/{id} requests
     if clean_ids:
+        chunks = [
+            clean_ids[i : i + _BATCH_SIZE]
+            for i in range(0, len(clean_ids), _BATCH_SIZE)
+        ]
         results = await asyncio.gather(
-            *(_check_post_favorite(client, pid, headers, login) for pid in clean_ids)
+            *(_fetch_favorites_batch(client, chunk, headers, login) for chunk in chunks)
         )
-        favorites = [entry for entry in results if entry is not None]
+        for batch in results:
+            favorites.extend(batch)
     elif login:
         # If no specific post_ids requested, fetch user's favorites from Szurubooru
         try:
             res = await client.get(
                 f"{config.SZURUBOORU_API_URL}/posts",
-                params={"query": f"fav:{login}", "limit": 100},
+                params={
+                    "query": f"fav:{login}",
+                    "limit": 100,
+                    "fields": _FAVORITE_LIST_FIELDS,
+                },
                 headers=headers,
                 timeout=15.0,
             )
             if res.status_code == 200:
-                data = res.json()
+                data = parse_response_json(res)
                 for post in data.get("results", []):
                     pid = post.get("id")
                     if pid:
@@ -203,5 +229,4 @@ async def get_favorites(request: Request):
         except httpx.RequestError as e:
             logger.warning(f"Failed to fetch favorites for user {login}: {e}")
 
-    return JSONResponse(favorites, status_code=200)
-
+    return FastJSONResponse(favorites, status_code=200)

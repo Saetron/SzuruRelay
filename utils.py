@@ -27,6 +27,8 @@ SORT_MAP = {
     "score_asc": "sort:score-asc",
     "favcount": "sort:favs",
     "fav": "sort:favs",
+    "favcount_asc": "sort:favs-asc",
+    "fav_asc": "sort:favs-asc",
     "id": "sort:id",
     "id_desc": "sort:id",
     "id_asc": "sort:id-asc",
@@ -34,7 +36,25 @@ SORT_MAP = {
     "random": "sort:random",
     "tagcount": "sort:tag-count",
     "tag_count": "sort:tag-count",
+    "tagcount_asc": "sort:tag-count-asc",
+    "tag_count_asc": "sort:tag-count-asc",
     "date": "sort:creation-date",
+    "date_asc": "sort:creation-date-asc",
+}
+
+_FILETYPE_MAP = {
+    "mp4": "type:video",
+    "webm": "type:video",
+    "mov": "type:video",
+    "avi": "type:video",
+    "mkv": "type:video",
+    "gif": "type:animation",
+    "swf": "type:flash",
+    "jpg": "type:image",
+    "jpeg": "type:image",
+    "png": "type:image",
+    "webp": "type:image",
+    "bmp": "type:image",
 }
 
 _TAG_CLEAN_TABLE = str.maketrans({
@@ -83,10 +103,32 @@ def convert_back_rating(rating: Optional[str]) -> str:
     return BACK_RATING_MAP.get(rating.strip().lower(), "g")
 
 
+def _translate_range(val: str) -> str:
+    """Convert Danbooru numeric comparison operators to Szurubooru range syntax."""
+    if val.startswith(">="):
+        return f"{val[2:]}.."
+    if val.startswith("<="):
+        return f"..{val[2:]}"
+    if val.startswith(">"):
+        num_str = val[1:]
+        try:
+            return f"{int(num_str) + 1}.."
+        except ValueError:
+            return f"{num_str}.."
+    if val.startswith("<"):
+        num_str = val[1:]
+        try:
+            return f"..{int(num_str) - 1}"
+        except ValueError:
+            return f"..{num_str}"
+    return val
+
+
 def parse_query(query: Optional[str]) -> str:
     """
     Translate Danbooru search query tokens into Szurubooru search syntax.
-    Handles ratings, ordering/sorting, favorites, and user filters.
+    Handles ratings, ordering/sorting, favorites, user filters, numeric ranges,
+    filetypes, and Danbooru no-op status filters.
     """
     if not query:
         return ""
@@ -130,6 +172,34 @@ def parse_query(query: Optional[str]) -> str:
                 translated_tokens.append(f"{prefix}user:{val}")
                 continue
 
+            # 5. Numeric range metatags
+            elif key_lower == "score":
+                translated_tokens.append(f"{prefix}score:{_translate_range(val)}")
+                continue
+
+            elif key_lower in ("favcount", "fav_count"):
+                translated_tokens.append(f"{prefix}fav-count:{_translate_range(val)}")
+                continue
+
+            elif key_lower in ("tagcount", "tag_count"):
+                translated_tokens.append(f"{prefix}tag-count:{_translate_range(val)}")
+                continue
+
+            elif key_lower == "id":
+                translated_tokens.append(f"{prefix}id:{_translate_range(val)}")
+                continue
+
+            # 6. Filetype / extension mapping
+            elif key_lower in ("filetype", "ext"):
+                mapped_type = _FILETYPE_MAP.get(val.lower())
+                if mapped_type:
+                    translated_tokens.append(f"{prefix}{mapped_type}")
+                    continue
+
+            # 7. Strip Danbooru-only no-op status metatags
+            elif key_lower == "status" and not is_negated and val.lower() in ("any", "all", "active"):
+                continue
+
         # Keep original token (handles tag names, wildcards, etc.)
         translated_tokens.append(token)
 
@@ -150,4 +220,3 @@ def parse_tags(tags: Union[str, list]) -> List[str]:
 def parse_tags_str(tags: Union[str, list]) -> str:
     """Parse tags and return a single space-separated string"""
     return " ".join(parse_tags(tags))
-

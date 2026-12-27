@@ -10,6 +10,10 @@ services:
       # Enable reverse proxy mode (rewrites image URLs to point to this proxy)
       - REVERSE_PROXY_MODE=false
       - PORT=9000
+      # Optional tuning and security settings:
+      # - WORKERS=2
+      # - CACHE_TTL=30
+      # - ADMIN_TOKEN=change-me
     # Alternatively, you can mount a config.ini file:
     # volumes:
     #   - ./config.ini:/app/config.ini:ro

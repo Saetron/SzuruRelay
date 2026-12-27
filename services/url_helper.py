@@ -1,6 +1,8 @@
 from typing import Optional
 from urllib.parse import urljoin
+
 from starlette.requests import Request
+
 from config import config
 
 
